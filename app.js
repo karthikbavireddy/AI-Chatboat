@@ -68,17 +68,139 @@ const messagesContainer = document.getElementById("messages-container");
 const chipsContainer = document.getElementById("chips-container");
 const clearChatBtn = document.getElementById("clear-chat-btn");
 
-// Initialize Application
-window.addEventListener("DOMContentLoaded", () => {
-  loadSettings();
+// Auth State
+let currentUser = null;
+let currentAuthTab = "login";
+
+// Auth DOM Elements
+const authContainer = document.getElementById("auth-container");
+const appContainer = document.getElementById("app-container");
+const authForm = document.getElementById("auth-form");
+const authTitle = document.getElementById("auth-title");
+const authSubtitle = document.getElementById("auth-subtitle");
+const authSubmitBtn = document.getElementById("auth-submit-btn");
+const nameGroup = document.getElementById("name-group");
+const authNameInput = document.getElementById("auth-name");
+const authEmailInput = document.getElementById("auth-email");
+const authPasswordInput = document.getElementById("auth-password");
+const tabLoginBtn = document.getElementById("tab-login");
+const tabRegisterBtn = document.getElementById("tab-register");
+const userNameDisplay = document.getElementById("user-name-display");
+const userAvatarDisplay = document.getElementById("user-avatar");
+const logoutBtn = document.getElementById("logout-btn");
+
+// Auth Functions
+function initAuth() {
+  const savedSession = sessionStorage.getItem("langchain_user_session");
+  if (savedSession) {
+    currentUser = JSON.parse(savedSession);
+    showChatApp();
+  } else {
+    showAuthScreen();
+  }
+
+  tabLoginBtn.addEventListener("click", () => switchAuthTab("login"));
+  tabRegisterBtn.addEventListener("click", () => switchAuthTab("register"));
+  authForm.addEventListener("submit", handleAuthSubmit);
+  logoutBtn.addEventListener("click", handleLogout);
+}
+
+function showChatApp() {
+  authContainer.classList.add("hidden");
+  appContainer.classList.remove("hidden");
+  
+  userNameDisplay.innerText = currentUser.name;
+  userAvatarDisplay.innerText = currentUser.name.charAt(0).toUpperCase();
+
+  messagesContainer.innerHTML = "";
   loadChatHistory();
-  renderChips();
-  updateApiStatus();
-  scrollToBottom();
   
   if (state.messages.length === 0) {
-    addBotMessage("Hello! I am your multi-model AI assistant powered by LangChain. Select your provider in the settings panel to get started!");
+    addBotMessage(`Hello ${currentUser.name}! I am your multi-model AI assistant powered by LangChain. Select your provider in the settings panel to get started!`);
+  } else {
+    scrollToBottom();
   }
+}
+
+function showAuthScreen() {
+  authContainer.classList.remove("hidden");
+  appContainer.classList.add("hidden");
+}
+
+function switchAuthTab(tab) {
+  currentAuthTab = tab;
+  if (tab === "login") {
+    tabLoginBtn.classList.add("active");
+    tabRegisterBtn.classList.remove("active");
+    authTitle.innerText = "Welcome Back";
+    authSubtitle.innerText = "Sign in to access your AI Assistant";
+    authSubmitBtn.innerText = "Sign In";
+    nameGroup.style.display = "none";
+    authNameInput.removeAttribute("required");
+  } else {
+    tabRegisterBtn.classList.add("active");
+    tabLoginBtn.classList.remove("active");
+    authTitle.innerText = "Create Account";
+    authSubtitle.innerText = "Register to start chatting with AI";
+    authSubmitBtn.innerText = "Sign Up";
+    nameGroup.style.display = "block";
+    authNameInput.setAttribute("required", "required");
+  }
+  authForm.reset();
+}
+
+function handleAuthSubmit(e) {
+  e.preventDefault();
+  
+  const email = authEmailInput.value.trim().toLowerCase();
+  const password = authPasswordInput.value;
+  
+  let users = JSON.parse(localStorage.getItem("langchain_users")) || [];
+
+  if (currentAuthTab === "login") {
+    const user = users.find(u => u.email === email && u.password === password);
+    if (user) {
+      currentUser = { name: user.name, email: user.email };
+      sessionStorage.setItem("langchain_user_session", JSON.stringify(currentUser));
+      showChatApp();
+      showNotification(`Welcome back, ${user.name}!`);
+    } else {
+      showNotification("Invalid email or password", "danger");
+    }
+  } else {
+    const name = authNameInput.value.trim();
+    
+    if (users.some(u => u.email === email)) {
+      showNotification("User with this email already exists!", "danger");
+      return;
+    }
+    
+    const newUser = { name, email, password };
+    users.push(newUser);
+    localStorage.setItem("langchain_users", JSON.stringify(users));
+    
+    currentUser = { name, email };
+    sessionStorage.setItem("langchain_user_session", JSON.stringify(currentUser));
+    showChatApp();
+    showNotification("Registration successful!");
+  }
+}
+
+function handleLogout() {
+  if (confirm("Are you sure you want to sign out?")) {
+    sessionStorage.removeItem("langchain_user_session");
+    currentUser = null;
+    showAuthScreen();
+    showNotification("Logged out successfully");
+  }
+}
+
+// Initialize Application
+window.addEventListener("DOMContentLoaded", () => {
+  initAuth();
+  loadSettings();
+  renderChips();
+  updateApiStatus();
 });
 
 // Update Model Dropdown options when Provider changes
@@ -128,7 +250,9 @@ providerSelect.addEventListener("change", () => {
 
 // Load Chat History from LocalStorage
 function loadChatHistory() {
-  const history = localStorage.getItem("langchain_chat_history");
+  state.messages = [];
+  const historyKey = `langchain_chat_history_${currentUser ? currentUser.email : "guest"}`;
+  const history = localStorage.getItem(historyKey);
   if (history) {
     state.messages = JSON.parse(history);
     state.messages.forEach(msg => {
@@ -224,7 +348,8 @@ saveSettingsBtn.addEventListener("click", saveSettings);
 clearChatBtn.addEventListener("click", () => {
   if (confirm("Are you sure you want to clear chat history?")) {
     state.messages = [];
-    localStorage.removeItem("langchain_chat_history");
+    const historyKey = `langchain_chat_history_${currentUser ? currentUser.email : "guest"}`;
+    localStorage.removeItem(historyKey);
     messagesContainer.innerHTML = "";
     addBotMessage("Chat history cleared. How can I help you now?");
   }
@@ -364,7 +489,8 @@ function removeTypingIndicator(indicatorElement) {
 
 // Save Chat History to LocalStorage
 function saveChatHistory() {
-  localStorage.setItem("langchain_chat_history", JSON.stringify(state.messages));
+  const historyKey = `langchain_chat_history_${currentUser ? currentUser.email : "guest"}`;
+  localStorage.setItem(historyKey, JSON.stringify(state.messages));
 }
 
 // Scroll to bottom of chat
