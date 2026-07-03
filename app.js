@@ -1,6 +1,36 @@
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { ChatOpenAI } from "@langchain/openai";
+import { ChatAnthropic } from "@langchain/anthropic";
+import { ChatGroq } from "@langchain/groq";
+import { ChatPromptTemplate } from "@langchain/core/prompts";
+import { StringOutputParser } from "@langchain/core/output_parsers";
+
+// Supported models per provider
+const PROVIDER_MODELS = {
+  gemini: [
+    { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }
+  ],
+  openai: [
+    { value: "gpt-4o", label: "GPT-4o" },
+    { value: "gpt-4o-mini", label: "GPT-4o Mini" },
+    { value: "o1-mini", label: "o1-Mini" }
+  ],
+  anthropic: [
+    { value: "claude-3-5-sonnet-20241022", label: "Claude 3.5 Sonnet" },
+    { value: "claude-3-5-haiku-20241022", label: "Claude 3.5 Haiku" }
+  ],
+  groq: [
+    { value: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)" },
+    { value: "mixtral-8x7b-32768", label: "Mixtral 8x7B (Groq)" },
+    { value: "gemma2-9b-it", label: "Gemma 2 9B (Groq)" }
+  ]
+};
+
 // Default Configurations
 const DEFAULTS = {
-  apiKey: "GEMINI_API_KEY", // Pre-populated with your verified working API key
+  provider: "gemini",
+  apiKey: "", // Left blank for safety, populated by user in UI
   model: "gemini-2.5-flash",
   systemInstruction: "You are a helpful, witty, and friendly AI assistant. Answer the user's questions clearly, concisely, and professionally.",
   suggestedQueries: [
@@ -13,6 +43,7 @@ const DEFAULTS = {
 
 // Application State
 let state = {
+  provider: "gemini",
   apiKey: "",
   model: "",
   systemInstruction: "",
@@ -20,9 +51,10 @@ let state = {
 };
 
 // DOM Elements
+const providerSelect = document.getElementById("provider-select");
+const modelSelect = document.getElementById("model-select");
 const apiKeyInput = document.getElementById("api-key-input");
 const toggleKeyVisibilityBtn = document.getElementById("toggle-key-visibility");
-const modelSelect = document.getElementById("model-select");
 const systemInstructionTextarea = document.getElementById("system-instruction");
 const resetSettingsBtn = document.getElementById("reset-settings-btn");
 const saveSettingsBtn = document.getElementById("save-settings-btn");
@@ -43,26 +75,60 @@ window.addEventListener("DOMContentLoaded", () => {
   renderChips();
   updateApiStatus();
   scrollToBottom();
-
+  
   if (state.messages.length === 0) {
-    addBotMessage("Hello! I am your standalone AI assistant. I am ready to help you with anything. What's on your mind today?");
+    addBotMessage("Hello! I am your multi-model AI assistant powered by LangChain. Select your provider in the settings panel to get started!");
   }
 });
 
+// Update Model Dropdown options when Provider changes
+function populateModelDropdown(provider) {
+  modelSelect.innerHTML = "";
+  const models = PROVIDER_MODELS[provider] || [];
+  models.forEach(model => {
+    const opt = document.createElement("option");
+    opt.value = model.value;
+    opt.innerText = model.label;
+    modelSelect.appendChild(opt);
+  });
+}
+
 // Load Settings from LocalStorage
 function loadSettings() {
-  state.apiKey = localStorage.getItem("gemini_api_key") || DEFAULTS.apiKey;
-  state.model = localStorage.getItem("gemini_model") || DEFAULTS.model;
-  state.systemInstruction = localStorage.getItem("gemini_system_instruction") || DEFAULTS.systemInstruction;
+  state.provider = localStorage.getItem("langchain_provider") || DEFAULTS.provider;
+  providerSelect.value = state.provider;
 
-  apiKeyInput.value = state.apiKey;
+  populateModelDropdown(state.provider);
+
+  state.model = localStorage.getItem(`langchain_${state.provider}_model`) || PROVIDER_MODELS[state.provider][0].value;
   modelSelect.value = state.model;
+
+  state.apiKey = localStorage.getItem(`langchain_${state.provider}_api_key`) || "";
+  apiKeyInput.value = state.apiKey;
+
+  state.systemInstruction = localStorage.getItem("langchain_system_instruction") || DEFAULTS.systemInstruction;
   systemInstructionTextarea.value = state.systemInstruction;
 }
 
+// Handle Provider Change dynamically
+providerSelect.addEventListener("change", () => {
+  const selectedProvider = providerSelect.value;
+  state.provider = selectedProvider;
+  
+  populateModelDropdown(selectedProvider);
+  
+  state.model = localStorage.getItem(`langchain_${selectedProvider}_model`) || PROVIDER_MODELS[selectedProvider][0].value;
+  modelSelect.value = state.model;
+
+  state.apiKey = localStorage.getItem(`langchain_${selectedProvider}_api_key`) || "";
+  apiKeyInput.value = state.apiKey;
+  
+  updateApiStatus();
+});
+
 // Load Chat History from LocalStorage
 function loadChatHistory() {
-  const history = localStorage.getItem("gemini_chat_history");
+  const history = localStorage.getItem("langchain_chat_history");
   if (history) {
     state.messages = JSON.parse(history);
     state.messages.forEach(msg => {
@@ -73,27 +139,42 @@ function loadChatHistory() {
 
 // Save Settings to LocalStorage
 function saveSettings() {
-  state.apiKey = apiKeyInput.value.trim();
+  state.provider = providerSelect.value;
   state.model = modelSelect.value;
+  state.apiKey = apiKeyInput.value.trim();
   state.systemInstruction = systemInstructionTextarea.value.trim();
-
-  localStorage.setItem("gemini_api_key", state.apiKey);
-  localStorage.setItem("gemini_model", state.model);
-  localStorage.setItem("gemini_system_instruction", state.systemInstruction);
-
+  
+  localStorage.setItem("langchain_provider", state.provider);
+  localStorage.setItem(`langchain_${state.provider}_model`, state.model);
+  localStorage.setItem(`langchain_${state.provider}_api_key`, state.apiKey);
+  localStorage.setItem("langchain_system_instruction", state.systemInstruction);
+  
   updateApiStatus();
   showNotification("Configuration saved successfully!");
 }
 
 // Reset Settings to Default
-function resetSettings() {
+resetSettingsBtn.addEventListener("click", () => {
   if (confirm("Are you sure you want to reset settings to defaults?")) {
-    apiKeyInput.value = DEFAULTS.apiKey;
+    providerSelect.value = DEFAULTS.provider;
+    state.provider = DEFAULTS.provider;
+    
+    populateModelDropdown(DEFAULTS.provider);
+    
     modelSelect.value = DEFAULTS.model;
+    apiKeyInput.value = "";
     systemInstructionTextarea.value = DEFAULTS.systemInstruction;
+    
+    localStorage.removeItem("langchain_provider");
+    Object.keys(PROVIDER_MODELS).forEach(p => {
+      localStorage.removeItem(`langchain_${p}_model`);
+      localStorage.removeItem(`langchain_${p}_api_key`);
+    });
+    localStorage.removeItem("langchain_system_instruction");
+    
     saveSettings();
   }
-}
+});
 
 // Update API Connection Status Indicator
 function updateApiStatus() {
@@ -128,7 +209,7 @@ function renderChips() {
 toggleKeyVisibilityBtn.addEventListener("click", () => {
   const type = apiKeyInput.type === "password" ? "text" : "password";
   apiKeyInput.type = type;
-
+  
   const icon = toggleKeyVisibilityBtn.querySelector("svg");
   if (type === "text") {
     icon.innerHTML = `<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line>`;
@@ -139,12 +220,11 @@ toggleKeyVisibilityBtn.addEventListener("click", () => {
 
 // Event Listeners
 saveSettingsBtn.addEventListener("click", saveSettings);
-resetSettingsBtn.addEventListener("click", resetSettings);
 
 clearChatBtn.addEventListener("click", () => {
   if (confirm("Are you sure you want to clear chat history?")) {
     state.messages = [];
-    localStorage.removeItem("gemini_chat_history");
+    localStorage.removeItem("langchain_chat_history");
     messagesContainer.innerHTML = "";
     addBotMessage("Chat history cleared. How can I help you now?");
   }
@@ -154,66 +234,79 @@ chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const text = chatInput.value.trim();
   if (!text) return;
-
+  
   handleSendMessage(text);
 });
 
-// Send Message Flow
+// Initialize swappable LangChain model based on state
+function createLangChainModel() {
+  const options = {
+    modelName: state.model,
+    apiKey: state.apiKey,
+    temperature: 0.7,
+  };
+
+  switch (state.provider) {
+    case "gemini":
+      return new ChatGoogleGenerativeAI(options);
+    case "openai":
+      return new ChatOpenAI(options);
+    case "anthropic":
+      return new ChatAnthropic(options);
+    case "groq":
+      return new ChatGroq(options);
+    default:
+      throw new Error(`Unsupported provider: ${state.provider}`);
+  }
+}
+
+// Send Message Flow using LangChain
 async function handleSendMessage(text) {
   if (!state.apiKey) {
-    showNotification("Please set a Gemini API key first!", "danger");
+    showNotification("Please configure your API key for this provider first!", "danger");
     return;
   }
-
+  
   // Render user bubble
   renderMessage(text, "user");
   state.messages.push({ sender: "user", text });
   saveChatHistory();
-
+  
   chatInput.value = "";
   scrollToBottom();
-
+  
   // Render Typing Indicator
   const typingIndicator = showTypingIndicator();
-
+  
   try {
-    // Compile history for Gemini API
-    const apiHistory = state.messages.map(msg => ({
-      role: msg.sender === "user" ? "user" : "model",
-      parts: [{ text: msg.text }]
-    }));
+    // 1. Initialize swappable model
+    const model = createLangChainModel();
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${state.model}:generateContent?key=${state.apiKey}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          contents: apiHistory,
-          systemInstruction: {
-            parts: [{ text: state.systemInstruction }]
-          }
-        })
-      }
-    );
+    // 2. Build conversation prompt template including full chat history
+    const messageHistory = [
+      ["system", state.systemInstruction]
+    ];
+    state.messages.forEach(msg => {
+      messageHistory.push([
+        msg.sender === "user" ? "user" : "assistant",
+        msg.text
+      ]);
+    });
 
+    const prompt = ChatPromptTemplate.fromMessages(messageHistory);
+
+    // 3. Create the LangChain pipeline (Prompt -> Model -> String Output Parser)
+    const chain = prompt.pipe(model).pipe(new StringOutputParser());
+
+    // 4. Run the chain
+    const botText = await chain.invoke({});
+    
     removeTypingIndicator(typingIndicator);
-
-    if (!response.ok) {
-      const errData = await response.json();
-      throw new Error(errData.error?.message || "API request failed");
-    }
-
-    const data = await response.json();
-    const botText = data.candidates?.[0]?.content?.parts?.[0]?.text || "I apologize, but I could not formulate a response.";
-
     addBotMessage(botText);
   } catch (error) {
     removeTypingIndicator(typingIndicator);
-    console.error("Gemini API Error:", error);
-    renderMessage(`Error: ${error.message}. Please check your API key and network connection.`, "bot error-message");
+    console.error("LangChain Invocation Error:", error);
+    renderMessage(`Error: ${error.message || error}. Please check your API key and connection.`, "bot error-message");
   }
 }
 
@@ -229,16 +322,16 @@ function addBotMessage(text) {
 function renderMessage(text, sender) {
   const messageDiv = document.createElement("div");
   messageDiv.className = `message ${sender}`;
-
+  
   const bubbleDiv = document.createElement("div");
   bubbleDiv.className = "bubble";
   bubbleDiv.innerText = text;
-
+  
   const timestampDiv = document.createElement("div");
   timestampDiv.className = "timestamp";
   const now = new Date();
   timestampDiv.innerText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
+  
   messageDiv.appendChild(bubbleDiv);
   messageDiv.appendChild(timestampDiv);
   messagesContainer.appendChild(messageDiv);
@@ -248,7 +341,7 @@ function renderMessage(text, sender) {
 function showTypingIndicator() {
   const messageDiv = document.createElement("div");
   messageDiv.className = "message bot typing-indicator";
-
+  
   const bubbleDiv = document.createElement("div");
   bubbleDiv.className = "bubble typing-bubble";
   bubbleDiv.innerHTML = `
@@ -256,7 +349,7 @@ function showTypingIndicator() {
     <span class="typing-dot"></span>
     <span class="typing-dot"></span>
   `;
-
+  
   messageDiv.appendChild(bubbleDiv);
   messagesContainer.appendChild(messageDiv);
   scrollToBottom();
@@ -271,7 +364,7 @@ function removeTypingIndicator(indicatorElement) {
 
 // Save Chat History to LocalStorage
 function saveChatHistory() {
-  localStorage.setItem("gemini_chat_history", JSON.stringify(state.messages));
+  localStorage.setItem("langchain_chat_history", JSON.stringify(state.messages));
 }
 
 // Scroll to bottom of chat
@@ -297,9 +390,9 @@ function showNotification(text, type = "success") {
   toast.style.boxShadow = "0 10px 20px rgba(0,0,0,0.3)";
   toast.style.transition = "opacity 0.3s ease";
   toast.innerText = text;
-
+  
   document.body.appendChild(toast);
-
+  
   setTimeout(() => {
     toast.style.opacity = "0";
     setTimeout(() => {
