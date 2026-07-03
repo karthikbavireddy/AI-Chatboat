@@ -4,6 +4,7 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatGroq } from "@langchain/groq";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { StringOutputParser } from "@langchain/core/output_parsers";
+import { createClient } from "@supabase/supabase-js";
 
 // Supported models per provider
 const PROVIDER_MODELS = {
@@ -68,40 +69,91 @@ const messagesContainer = document.getElementById("messages-container");
 const chipsContainer = document.getElementById("chips-container");
 const clearChatBtn = document.getElementById("clear-chat-btn");
 
+// Supabase Client Initialization
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
+let supabase = null;
+if (supabaseUrl && supabaseAnonKey) {
+  supabase = createClient(supabaseUrl, supabaseAnonKey);
+} else {
+  console.warn("Supabase credentials missing. Fallback to mock session.");
+}
+
 // Auth State
 let currentUser = null;
-let currentAuthTab = "login";
+let currentAuthTab = "email"; // "email" or "phone"
+let emailFormMode = "login";  // "login" or "register"
+let phoneForOtp = "";
 
 // Auth DOM Elements
 const authContainer = document.getElementById("auth-container");
 const appContainer = document.getElementById("app-container");
-const authForm = document.getElementById("auth-form");
+const googleSigninBtn = document.getElementById("google-signin-btn");
+const tabEmailBtn = document.getElementById("tab-email");
+const tabPhoneBtn = document.getElementById("tab-phone");
+
+// Email Auth Form Elements
+const emailAuthForm = document.getElementById("email-auth-form");
+const toggleRegisterModeBtn = document.getElementById("toggle-register-mode");
+const nameGroup = document.getElementById("name-group");
+const emailSubmitBtn = document.getElementById("email-submit-btn");
+
+// Phone Auth Form Elements
+const phoneAuthForm = document.getElementById("phone-auth-form");
+const phoneSendOtpBtn = document.getElementById("phone-send-otp-btn");
+
 const authTitle = document.getElementById("auth-title");
 const authSubtitle = document.getElementById("auth-subtitle");
-const authSubmitBtn = document.getElementById("auth-submit-btn");
-const nameGroup = document.getElementById("name-group");
-const authNameInput = document.getElementById("auth-name");
-const authEmailInput = document.getElementById("auth-email");
-const authPasswordInput = document.getElementById("auth-password");
-const tabLoginBtn = document.getElementById("tab-login");
-const tabRegisterBtn = document.getElementById("tab-register");
 const userNameDisplay = document.getElementById("user-name-display");
 const userAvatarDisplay = document.getElementById("user-avatar");
 const logoutBtn = document.getElementById("logout-btn");
 
 // Auth Functions
 function initAuth() {
-  const savedSession = sessionStorage.getItem("langchain_user_session");
-  if (savedSession) {
-    currentUser = JSON.parse(savedSession);
+  if (!supabase) {
+    showNotification("Supabase credentials missing! Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env file to enable Google/Phone logins.", "danger");
+    // Fallback: auto login local developer
+    currentUser = { name: "Local Dev User", email: "dev@local.host" };
     showChatApp();
-  } else {
-    showAuthScreen();
+    return;
   }
 
-  tabLoginBtn.addEventListener("click", () => switchAuthTab("login"));
-  tabRegisterBtn.addEventListener("click", () => switchAuthTab("register"));
-  authForm.addEventListener("submit", handleAuthSubmit);
+  // Check initial session
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    if (session) {
+      currentUser = {
+        name: session.user.user_metadata.full_name || session.user.email || session.user.phone || "User",
+        email: session.user.email || session.user.phone || "user@supabase"
+      };
+      showChatApp();
+    } else {
+      showAuthScreen();
+    }
+  });
+
+  // Listen to auth changes
+  supabase.auth.onAuthStateChange((event, session) => {
+    if (session) {
+      currentUser = {
+        name: session.user.user_metadata.full_name || session.user.email || session.user.phone || "User",
+        email: session.user.email || session.user.phone || "user@supabase"
+      };
+      showChatApp();
+    } else {
+      currentUser = null;
+      showAuthScreen();
+    }
+  });
+
+  // Event Listeners
+  tabEmailBtn.addEventListener("click", () => switchAuthTab("email"));
+  tabPhoneBtn.addEventListener("click", () => switchAuthTab("phone"));
+  toggleRegisterModeBtn.addEventListener("click", toggleEmailFormMode);
+  emailAuthForm.addEventListener("submit", handleEmailAuthSubmit);
+  phoneAuthForm.addEventListener("submit", handlePhoneVerifyOtp);
+  phoneSendOtpBtn.addEventListener("click", handlePhoneSendOtp);
+  googleSigninBtn.addEventListener("click", handleGoogleSignIn);
   logoutBtn.addEventListener("click", handleLogout);
 }
 
@@ -129,68 +181,145 @@ function showAuthScreen() {
 
 function switchAuthTab(tab) {
   currentAuthTab = tab;
-  if (tab === "login") {
-    tabLoginBtn.classList.add("active");
-    tabRegisterBtn.classList.remove("active");
-    authTitle.innerText = "Welcome Back";
-    authSubtitle.innerText = "Sign in to access your AI Assistant";
-    authSubmitBtn.innerText = "Sign In";
-    nameGroup.style.display = "none";
-    authNameInput.removeAttribute("required");
+  if (tab === "email") {
+    tabEmailBtn.classList.add("active");
+    tabPhoneBtn.classList.remove("active");
+    emailAuthForm.style.display = "flex";
+    phoneAuthForm.style.display = "none";
+    authTitle.innerText = emailFormMode === "login" ? "Welcome Back" : "Create Account";
+    authSubtitle.innerText = emailFormMode === "login" ? "Sign in to access your AI Assistant" : "Register to start chatting with AI";
   } else {
-    tabRegisterBtn.classList.add("active");
-    tabLoginBtn.classList.remove("active");
+    tabPhoneBtn.classList.add("active");
+    tabEmailBtn.classList.remove("active");
+    emailAuthForm.style.display = "none";
+    phoneAuthForm.style.display = "flex";
+    authTitle.innerText = "Phone Verification";
+    authSubtitle.innerText = "Sign in using SMS One-Time Password";
+  }
+}
+
+function toggleEmailFormMode() {
+  if (emailFormMode === "login") {
+    emailFormMode = "register";
+    toggleRegisterModeBtn.innerText = "Sign In";
+    document.getElementById("form-mode-text").innerText = "Already have an account?";
     authTitle.innerText = "Create Account";
     authSubtitle.innerText = "Register to start chatting with AI";
-    authSubmitBtn.innerText = "Sign Up";
+    emailSubmitBtn.innerText = "Sign Up";
     nameGroup.style.display = "block";
-    authNameInput.setAttribute("required", "required");
+    document.getElementById("auth-name").setAttribute("required", "required");
+  } else {
+    emailFormMode = "login";
+    toggleRegisterModeBtn.innerText = "Sign Up";
+    document.getElementById("form-mode-text").innerText = "Don't have an account?";
+    authTitle.innerText = "Welcome Back";
+    authSubtitle.innerText = "Sign in to access your AI Assistant";
+    emailSubmitBtn.innerText = "Sign In";
+    nameGroup.style.display = "none";
+    document.getElementById("auth-name").removeAttribute("required");
   }
-  authForm.reset();
+  emailAuthForm.reset();
 }
 
-function handleAuthSubmit(e) {
+async function handleEmailAuthSubmit(e) {
   e.preventDefault();
-  
-  const email = authEmailInput.value.trim().toLowerCase();
-  const password = authPasswordInput.value;
-  
-  let users = JSON.parse(localStorage.getItem("langchain_users")) || [];
+  if (!supabase) return;
 
-  if (currentAuthTab === "login") {
-    const user = users.find(u => u.email === email && u.password === password);
-    if (user) {
-      currentUser = { name: user.name, email: user.email };
-      sessionStorage.setItem("langchain_user_session", JSON.stringify(currentUser));
-      showChatApp();
-      showNotification(`Welcome back, ${user.name}!`);
+  const email = document.getElementById("auth-email").value.trim().toLowerCase();
+  const password = document.getElementById("auth-password").value;
+
+  if (emailFormMode === "login") {
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) {
+      showNotification(error.message, "danger");
     } else {
-      showNotification("Invalid email or password", "danger");
+      showNotification("Logged in successfully!");
     }
   } else {
-    const name = authNameInput.value.trim();
-    
-    if (users.some(u => u.email === email)) {
-      showNotification("User with this email already exists!", "danger");
-      return;
+    const name = document.getElementById("auth-name").value.trim();
+    const { error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { full_name: name }
+      }
+    });
+    if (error) {
+      showNotification(error.message, "danger");
+    } else {
+      showNotification("Registration successful! Check your email for confirmation link.");
     }
-    
-    const newUser = { name, email, password };
-    users.push(newUser);
-    localStorage.setItem("langchain_users", JSON.stringify(users));
-    
-    currentUser = { name, email };
-    sessionStorage.setItem("langchain_user_session", JSON.stringify(currentUser));
-    showChatApp();
-    showNotification("Registration successful!");
   }
 }
 
-function handleLogout() {
+async function handleGoogleSignIn() {
+  if (!supabase) {
+    showNotification("Supabase configurations not loaded yet.", "danger");
+    return;
+  }
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: window.location.origin
+    }
+  });
+  if (error) {
+    showNotification(error.message, "danger");
+  }
+}
+
+async function handlePhoneSendOtp() {
+  if (!supabase) return;
+  const phone = document.getElementById("auth-phone").value.trim();
+  if (!phone) {
+    showNotification("Please enter your phone number.", "danger");
+    return;
+  }
+
+  const { error } = await supabase.auth.signInWithOtp({ phone });
+  if (error) {
+    showNotification(error.message, "danger");
+  } else {
+    phoneForOtp = phone;
+    showNotification("OTP sent successfully to your phone!");
+    document.getElementById("otp-group").style.display = "block";
+    document.getElementById("auth-otp").setAttribute("required", "required");
+    phoneSendOtpBtn.style.display = "none";
+    document.getElementById("phone-verify-otp-btn").style.display = "block";
+  }
+}
+
+async function handlePhoneVerifyOtp(e) {
+  e.preventDefault();
+  if (!supabase) return;
+
+  const otp = document.getElementById("auth-otp").value.trim();
+  if (!otp) {
+    showNotification("Please enter the verification code.", "danger");
+    return;
+  }
+
+  const { error } = await supabase.auth.verifyOtp({
+    phone: phoneForOtp,
+    token: otp,
+    type: 'sms'
+  });
+
+  if (error) {
+    showNotification(error.message, "danger");
+  } else {
+    showNotification("Phone verification successful!");
+  }
+}
+
+async function handleLogout() {
   if (confirm("Are you sure you want to sign out?")) {
-    sessionStorage.removeItem("langchain_user_session");
-    currentUser = null;
-    showAuthScreen();
+    if (supabase) {
+      await supabase.auth.signOut();
+    } else {
+      currentUser = null;
+      showAuthScreen();
+    }
     showNotification("Logged out successfully");
   }
 }
